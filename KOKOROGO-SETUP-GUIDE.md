@@ -430,7 +430,7 @@ cd kokorogo-site
 npm install
 ```
 
-This installs the Supabase and Resend packages the project needs.
+This installs the small set of packages the project needs (just `@vercel/edge` for the password gate).
 
 ### Step 4.4: Verify everything works
 
@@ -469,8 +469,7 @@ Vercel auto-deploys to kokorogo.com (happens automatically!)
 | **GitHub** | Stores the code. Organization: KOKORO-GO | [github.com/KOKORO-GO/KOKOROGO](https://github.com/KOKORO-GO/KOKOROGO) |
 | **Vercel** | Hosts the website. Auto-deploys when code is merged | [vercel.com](https://vercel.com) |
 | **Cloudflare** | DNS — points kokorogo.com to Vercel | [dash.cloudflare.com](https://dash.cloudflare.com) |
-| **Supabase** | Database — stores waitlist email signups (Tokyo region) | [supabase.com/dashboard](https://supabase.com/dashboard) |
-| **Resend** | Sends notification emails to lynn@aloha.org on signup | [resend.com](https://resend.com) |
+| **Google Sheets** | Stores waitlist email signups (via a Google Apps Script web app) | [sheets.google.com](https://sheets.google.com) |
 
 ### Project Structure
 
@@ -479,9 +478,10 @@ kokorogo-site/
 ├── public/
 │   └── index.html        ← The entire landing page (HTML + CSS + JS, all in one file)
 ├── api/
-│   └── waitlist.js        ← Server function that saves emails to Supabase + sends notifications
+│   └── auth.js            ← Server function for the password gate (checks the access password)
+├── middleware.js          ← Edge middleware that password-protects the site (excludes /api)
 ├── vercel.json            ← Tells Vercel how to serve the site
-├── package.json           ← Project dependencies (Supabase, Resend)
+├── package.json           ← Project dependencies (@vercel/edge)
 ├── package-lock.json      ← Locked dependency versions
 ├── .gitignore             ← Files Git should ignore
 └── README.md              ← Project overview
@@ -496,7 +496,7 @@ kokorogo-site/
 - Kokoro Map visual
 - Pricing tiers (Free / Explorer / Creator Pro / Family)
 - FAQ accordion
-- Waitlist signup form (saves to Supabase, emails lynn@aloha.org)
+- Waitlist signup form (saves to a Google Sheet via Google Apps Script)
 - Pink Material Design heart icon in logo
 
 ### Branch Protection Rules
@@ -504,6 +504,32 @@ kokorogo-site/
 - **Nobody can push directly to `main`** — all changes must go through a Pull Request
 - **At least 1 approval required** before merging — either Michiko or ATOM must approve
 - This protects the live website from accidental changes
+
+### Architecture Decisions
+
+Short record of *why* things are built the way they are, so future-us doesn't re-litigate them.
+
+#### Waitlist storage: Google Sheets (not a database) — _decided June 2026_
+
+**Decision:** The pre-launch waitlist form posts to a **Google Sheet via a Google Apps
+Script web app**. We removed an earlier (unused) Supabase + Resend serverless function.
+
+**Why:**
+- A waitlist is a *collection* problem, not a *database* problem — it's just emails + timestamps.
+- Sheets needs zero maintenance, no API keys, and no schema. Free.
+- Non-technical team members can view, sort, and export signups without a developer.
+- One-click CSV export means the data is never trapped.
+
+**Tradeoffs we accepted:** the endpoint is a public URL with fire-and-forget (`no-cors`)
+submits — so a bot could add junk rows and the form reports "success" even if a write fails.
+Acceptable for a waitlist; revisit (honeypot/validation in the Apps Script) only if spam appears.
+
+**This is reversible.** Waitlist storage and the eventual *product* database are separate
+decisions. When the product launches it will need a real backend regardless — **Supabase
+(Postgres + auth + storage) is the planned choice** and will be a fresh build with its own
+schema (users, profiles, etc.), unrelated to this waitlist. At that point we can either import
+the Sheet's emails into Supabase (CSV → table, ~5 min) or keep Sheets for marketing signups
+and run the app on Supabase. Choosing Sheets now closes no doors.
 
 ---
 
@@ -643,7 +669,10 @@ git pull
 
 ### Check waitlist signups
 
-Go to **[supabase.com/dashboard](https://supabase.com/dashboard)** → select the **kokorogo** project → **Table Editor** → click **waitlist** in the sidebar. You'll see all email signups with timestamps.
+Open the **KokoroGo waitlist Google Sheet** in Google Drive. Each signup is added as a new
+row (email, source, timestamp) by the Google Apps Script web app the landing page posts to.
+
+> _TODO: paste the exact Google Sheet link here so the team can find it quickly._
 
 ### Edit the landing page
 
@@ -653,14 +682,18 @@ The entire landing page is in one file: **`public/index.html`**
 - **CSS styles** are in the `<style>` tag at the top (lines 17-426)
 - **JavaScript** is in the `<script>` tag at the bottom (lines 757-833)
 
-### Edit the waitlist API
+### Edit the waitlist destination
 
-The serverless function is in: **`api/waitlist.js`**
+The landing page submits signups to a **Google Apps Script web app**, not to a function in
+this repo. The endpoint URL is defined near the bottom of **`public/index.html`**:
 
-This handles:
-- Saving emails to Supabase
-- Sending notification emails to lynn@aloha.org via Resend
-- Duplicate email detection
+```js
+const WAITLIST_URL = 'https://script.google.com/macros/s/.../exec';
+```
+
+To change how signups are stored (columns, validation, notifications), edit the Apps Script
+project that backs this Google Sheet (Extensions → Apps Script from the Sheet). To point the
+form at a different endpoint, update `WAITLIST_URL` in `index.html`.
 
 ### Change the language translations
 
@@ -702,26 +735,21 @@ To change text, update BOTH the `data-ja`/`data-en` attributes AND the inner tex
 - **Nameservers:** `adelaide.ns.cloudflare.com` and `guss.ns.cloudflare.com`
 - **Registrar:** GoDaddy
 
-### Supabase
+### Waitlist (Google Sheets + Apps Script)
 
-- **Project:** kokorogo (Tokyo region)
-- **Project URL:** `https://biitdxkqqtpdyfiosjmd.supabase.co`
-- **Database table:** `waitlist` (id, email, source, created_at)
-
-### Resend
-
-- **Purpose:** Sends email notifications to lynn@aloha.org when someone joins the waitlist
-- **From address:** `onboarding@resend.dev` (free tier default)
+- **Storage:** A Google Sheet that receives a new row per signup (email, source, timestamp)
+- **Endpoint:** A Google Apps Script web app, deployed as `.../exec` — URL is in `public/index.html` (`WAITLIST_URL`)
+- **To edit:** Open the Sheet → **Extensions → Apps Script**
+- _TODO: record the Sheet link and the Google account that owns the Apps Script here._
 
 ### Vercel Environment Variables
 
-These are set in Vercel (Project Settings → Environment Variables) and used by the API:
+No environment variables are required for the site to run. Waitlist signups go to Google
+Sheets (no keys needed), and the password gate uses `api/auth.js` + `middleware.js`.
 
-| Variable | Purpose |
-|----------|---------|
-| `SUPABASE_URL` | Supabase project URL |
-| `SUPABASE_ANON_KEY` | Supabase public API key |
-| `RESEND_API_KEY` | Resend email API key |
+> Note: the previous Supabase/Resend setup was removed. If any `SUPABASE_URL`,
+> `SUPABASE_ANON_KEY`, or `RESEND_API_KEY` variables still exist in **Vercel → Project
+> Settings → Environment Variables**, they're now unused and can be deleted.
 
 ---
 
